@@ -1,0 +1,116 @@
+name: Build PS4 PKG
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "XX.YY (test build) or M.m.p (release)"
+        default: "00.01"
+        required: true
+  push:
+    branches: [main]
+    tags: ["v*"]
+
+permissions:
+  contents: write   # only needed to attach the PKG to a release on tags
+
+concurrency:
+  group: build-pkg-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    env:
+      EDENPS4_LOCAL: "1"
+      # The container runs as root on files owned by the runner user.
+      EDENPS4_RUN_ARGS: "-e GIT_CONFIG_COUNT=1 -e GIT_CONFIG_KEY_0=safe.directory -e GIT_CONFIG_VALUE_0=*"
+
+    steps:
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL
+          sudo docker image prune -af
+          df -h /
+
+      - uses: actions/checkout@v7
+        with:
+          submodules: recursive
+
+      - name: Restore toolchain and Mesa cache
+        id: base
+        uses: actions/cache/restore@v6
+        with:
+          path: |
+            ~/edenps4-build/sysroot
+            ~/edenps4-build/src
+            ~/edenps4-build/build/mesa
+          key: base-v1-${{ hashFiles('docker/Dockerfile', 'patches/**', 'scripts/setup-toolchain.sh', 'scripts/build-mesa.sh', 'vendor/DolphinPS4/scripts/**', 'vendor/DolphinPS4/toolchain/**', 'vendor/DolphinPS4/port/**', 'vendor/DolphinPS4/patches/**') }}
+
+      - name: Restore dependency cache
+        uses: actions/cache@v6
+        with:
+          path: ~/edenps4-build/cpm-cache
+          key: cpm-v1-${{ hashFiles('eden/cpmfile.json', 'eden/**/cpmfile.json') }}
+          restore-keys: cpm-v1-
+
+      # docker/run.sh uses a volume named edenps4-build; back it with a folder we can cache.
+      - name: Create build volume
+        run: |
+          mkdir -p "$HOME/edenps4-build"
+          docker volume create --driver local --opt type=none --opt o=bind \
+            --opt device="$HOME/edenps4-build" edenps4-build
+          echo "JOBS=$(nproc)" >> "$GITHUB_ENV"
+
+      - name: Set up PS4 toolchain
+        run: docker/run.sh scripts/setup-toolchain.sh
+
+      - name: Build Mesa (RADV)
+        run: docker/run.sh scripts/build-mesa.sh
+
+      - name: Make cache readable
+        run: sudo chown -R "$USER" "$HOME/edenps4-build"
+
+      - name: Save toolchain and Mesa cache
+        if: steps.base.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: |
+            ~/edenps4-build/sysroot
+            ~/edenps4-build/src
+            ~/edenps4-build/build/mesa
+          key: ${{ steps.base.outputs.cache-primary-key }}
+
+      - name: Build emulator
+        run: docker/run.sh scripts/build-eden.sh
+
+      - name: Package PKG
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+        run: |
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            VERSION="${GITHUB_REF_NAME#v}"
+          else
+            VERSION="${INPUT_VERSION:-00.01}"
+          fi
+          docker/run.sh scripts/package-eden.sh "$VERSION"
+
+      - name: Fix ownership
+        if: always()
+        run: sudo chown -R "$USER" "$HOME/edenps4-build" out 2>/dev/null || true
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ps4-switch-emu-pkg
+          path: out/*.pkg
+          if-no-files-found: error
+          compression-level: 0
+
+      - name: Attach to release
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" out/*.pkg --generate-notes \
+            || gh release upload "$GITHUB_REF_NAME" out/*.pkg --clobber
