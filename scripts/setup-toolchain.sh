@@ -10,7 +10,7 @@ DPS4=/work/vendor/DolphinPS4
 if [ -f "$PS4_SYSROOT/lib/libc++.a" ] && [ "${1:-}" != force ]; then
     echo "libc++ already built in $PS4_SYSROOT (pass 'force' to rebuild)"
 else
-    "$DPS4/toolchain/build-libcxx.sh"
+    bash "$DPS4/toolchain/build-libcxx.sh"
 fi
-"$DPS4/toolchain/build-runtime.sh"
+bash "$DPS4/toolchain/build-runtime.sh"
 ls -la "$PS4_SYSROOT/lib"
