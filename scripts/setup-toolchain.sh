@@ -7,6 +7,10 @@
 set -euo pipefail
 DPS4=/work/vendor/DolphinPS4
 
+# DolphinPS4's scripts are tracked without executable bits, but build-libcxx.sh
+# and its helpers invoke each other directly.
+find "$DPS4" -type f -name '*.sh' -exec chmod +x {} +
+
 if [ -f "$PS4_SYSROOT/lib/libc++.a" ] && [ "${1:-}" != force ]; then
     echo "libc++ already built in $PS4_SYSROOT (pass 'force' to rebuild)"
 else
